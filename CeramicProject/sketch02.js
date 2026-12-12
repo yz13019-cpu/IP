@@ -49,26 +49,12 @@ const GLYPH_SIZE = 24;
 const SHADES = 16;
 
 const keywords = [
-  "curiosity",
-  "knowledge",
-  "learning",
-  "experience",
-  "patience",
-  "passion",
-  "journey",
-  "practice",
-  "touch",
-  "material",
-  "connection",
-  "community",
-  "sharing",
-  "discovery",
-  "care",
-  "failure",
-  "repair",
-  "growth",
-  "transformation",
-  "memory"
+  "time", "years", "return", "memory",
+"teaching", "motherhood", "retirement", "journey",
+"touch", "clay", "wheel", "practice",
+"chance", "unpredictability", "accident",
+"crack", "smoke", "fire", "imperfection", "beauty",
+"curiosity", "patience", "passion", "discovery"
 ];
 
 // ---------- Vessel Silhouette ----------

@@ -65,6 +65,12 @@ const profile = [
 
 // ---------- Setup ----------
 
+function preload() {
+  handPose = ml5.handPose({
+    maxHands: 2,
+    flipped: true
+  });
+}
 function setup() {
   pixelDensity(1);
   createCanvas(windowWidth, windowHeight);
@@ -83,42 +89,35 @@ function setup() {
 
 // ---------- Camera ----------
 
-async function startCamera() {
+function startCamera() {
 
   if (cameraStarted) return;
 
   startButton.html("Loading...");
   startButton.attribute("disabled", "");
 
-  try {
+  video = createCapture({
+    video: {
+      width: 640,
+      height: 480
+    },
+    audio: false
+  }, () => {
 
-    handPose = await ml5.handPose({
-      maxHands: 2,
-      flipped: true
-    });
+    handPose.detectStart(video, gotHands);
 
-    video = createCapture(VIDEO, () => {
+    cameraStarted = true;
+    startButton.hide();
 
-      handPose.detectStart(video, results => {
-        hands = results;
-      });
+    console.log("Camera started");
+  });
 
-      cameraStarted = true;
-      startButton.hide();
+  video.size(640, 480);
+  video.hide();
+}
 
-    });
-
-    video.size(320, 240);
-    video.hide();
-
-  } catch (error) {
-
-    console.error(error);
-
-    startButton.html("Retry Camera");
-    startButton.removeAttribute("disabled");
-
-  }
+function gotHands(results) {
+  hands = results;
 }
 
 // ---------- Main Loop ----------

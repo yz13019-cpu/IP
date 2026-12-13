@@ -1,0 +1,51 @@
+{
+  "W": {
+    "name": "The WonderMart",
+    "color": "#9E533E",
+    "words": ["passion", "curiosity", "discovery"],
+    "basis": "FigJam Greenpoint interview with Perri about discovering makers and curating ceramics.",
+    "source": "https://www.figma.com/board/uh5R9crZXFF5Y5VBB0gKBC/Creative-Inquiry?node-id=152-735"
+  },
+  "C": {
+    "name": "Choplet Ceramic Studio & Gallery",
+    "color": "#69644E",
+    "words": ["chance", "unpredictability", "accident", "smoke", "fire"],
+    "basis": "FigJam Greenpoint interview about Nadege's Raku retreat and unpredictable firing outcomes.",
+    "source": "https://www.figma.com/board/uh5R9crZXFF5Y5VBB0gKBC/Creative-Inquiry?node-id=157-1055"
+  },
+  "G": {
+    "name": "Gasworks NYC",
+    "color": "#692E26",
+    "words": ["practice", "patience", "wheel"],
+    "basis": "Wheel throwing and ongoing practice are grounded in Gasworks' class information. Patience is an interpretive link.",
+    "source": "https://gasworksnyc.com/pages/parties"
+  },
+  "L": {
+    "name": "CLAY SPACE Ceramic Center",
+    "color": "#9FAAB0",
+    "words": ["touch", "clay", "teaching"],
+    "basis": "Teaching and hands-on clay practice are grounded in Clay Space's studio information.",
+    "source": "https://www.clayspacebk.com/semester-classes"
+  },
+  "O": {
+    "name": "BLOK HAUS",
+    "color": "#796D61",
+    "words": ["crack", "imperfection", "beauty"],
+    "basis": "Draft interpretation of the project's surface vocabulary.",
+    "source": "https://www.figma.com/board/uh5R9crZXFF5Y5VBB0gKBC/Creative-Inquiry?node-id=100-765"
+  },
+  "H": {
+    "name": "Hey Clay Pottery Studio",
+    "color": "#DAD2C7",
+    "words": ["return", "journey", "motherhood"],
+    "basis": "The FigJam interview describes the founder returning to ceramics and the path from beginner classes to membership. Motherhood is retained from the Judi Aronson material.",
+    "source": "https://www.figma.com/board/uh5R9crZXFF5Y5VBB0gKBC/Creative-Inquiry?node-id=100-777"
+  },
+  "P": {
+    "name": "Powerhouse Arts",
+    "color": "#86643F",
+    "words": ["time", "years", "memory", "retirement"],
+    "basis": "Time, years, and memory reflect the site's industrial history and conversion into a fabrication center. Retirement is retained from the Judi Aronson material.",
+    "source": "https://powerhousearts.org/about"
+  }
+}

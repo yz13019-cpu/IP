@@ -24,6 +24,14 @@ let swapHands = false;
 
 let startButton;
 let glyphAtlas;
+let themeBlend = 0;
+let pageBackground = "#000000";
+let pageInk = rgbHex(pageColors.ink[0]);
+let pointerOnVessel = false;
+let focusedPlace;
+let hoverCandidate;
+let hoverCandidateAt = 0;
+let focusStartedAt;
 
 let lastDetection = -Infinity;
 let lastRenderTime = -Infinity;
@@ -47,6 +55,9 @@ const ROTATION_FPS = 20;
 
 const GLYPH_SIZE = 24;
 const SHADES = 16;
+const THEME_TRANSITION_MS = 380;
+const HOVER_ENTER_MS = 90;
+const HOVER_LEAVE_MS = 150;
 
 const keywords = [
   "time", "years", "return", "memory",
@@ -77,6 +88,7 @@ const profile = [
 // ---------- Preload ----------
 
 function preload() {
+  scanPlaces = loadJSON("place-words.json");
   handPose = ml5.handPose({
     maxHands: 2,
     flipped: true
@@ -88,48 +100,62 @@ function preload() {
 function setup() {
 
   pixelDensity(1);
-  createCanvas(windowWidth, windowHeight);
+  const vesselCanvas = createCanvas(windowWidth, windowHeight);
+  vesselCanvas.elt.addEventListener("pointermove", event => {
+    pointerOnVessel = event.pointerType !== "touch";
+  });
+  vesselCanvas.elt.addEventListener("pointerleave", () => {
+    pointerOnVessel = false;
+  });
   frameRate(30);
 
   textFont("Georgia");
   textSize(FONT_SIZE);
   textAlign(CENTER, CENTER);
 
+  setupScanner();
   createGlyphAtlas();
   createVessel();
 
-  startButton = createButton("Start Camera");
+  startButton = createButton("Start Gesture Camera");
   startButton.position(20, 20);
   startButton.mousePressed(startCamera);
 }
 
 // ---------- Camera ----------
 
-function startCamera() {
+async function startCamera() {
 
   if (cameraStarted) return;
 
-  startButton.html("Loading...");
+  startButton.html("Opening Gesture Camera…");
   startButton.attribute("disabled", "");
+  const gestureStatus = document.querySelector("#gesture-status");
+  gestureStatus.textContent = "";
 
-  video = createCapture({
-    video: {
-      width: 640,
-      height: 480
-    },
-    audio: false
-  }, () => {
-
+  let stream;
+  try {
+    stream = await openProjectCamera(false);
+    video = createVideo([]);
+    video.elt.muted = true;
+    video.elt.playsInline = true;
+    video.elt.srcObject = stream;
+    video.size(640, 480);
+    video.hide();
+    await video.elt.play();
     handPose.detectStart(video, gotHands);
-
     cameraStarted = true;
     startButton.hide();
-
-    console.log("Camera started");
-  });
-
-  video.size(640, 480);
-  video.hide();
+  } catch (error) {
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop();
+    }
+    if (video) video.remove();
+    video = undefined;
+    startButton.html("Start Gesture Camera");
+    startButton.removeAttribute("disabled");
+    gestureStatus.textContent = "Could not open the computer camera. Check browser camera access.";
+  }
 }
 
 function gotHands(results) {
@@ -140,8 +166,6 @@ function gotHands(results) {
 // ---------- Main Loop ----------
 
 function draw() {
-
-  background(8);
 
   updateInteraction();
 
@@ -166,11 +190,15 @@ function draw() {
     progress = 1;
   }
 
-  // Rotate only when fully formed
-
+  const recolorVessel = updateVesselTheme();
+  // Use the same repaint for rotation and color changes.
   if (completed) {
-    updateRotation();
+    updateRotation(recolorVessel);
+  } else if (recolorVessel) {
+    refreshVesselBuffers(renderedAngle);
   }
+
+  background(pageBackground);
 
   textFont("Georgia");
   textSize(FONT_SIZE);
@@ -396,7 +424,7 @@ function createGlyphAtlas() {
 
   glyphAtlas = createGraphics(
     GLYPH_SIZE * 26,
-    GLYPH_SIZE * SHADES
+    GLYPH_SIZE * SHADES * 2
   );
 
   glyphAtlas.pixelDensity(1);
@@ -407,46 +435,49 @@ function createGlyphAtlas() {
   glyphAtlas.textAlign(CENTER, CENTER);
   glyphAtlas.noStroke();
 
-  for (let s = 0; s < SHADES; s++) {
+  for (let theme = 0; theme < 2; theme++) {
+    for (let shade = 0; shade < SHADES; shade++) {
+      const brightness = map(shade, 0, SHADES - 1, 45, 240);
+      const row = theme * SHADES + shade;
+      glyphAtlas.fill(...neutralInk(brightness, theme));
 
-    const b = map(
-      s,
-      0, SHADES - 1,
-      45, 240
-    );
-
-    glyphAtlas.fill(
-      b,
-      b * 0.97,
-      b * 0.90
-    );
-
-    for (let i = 0; i < 26; i++) {
-
-      const char =
-        String.fromCharCode(97 + i);
-
-      glyphAtlas.text(
-        char,
-        i * GLYPH_SIZE + GLYPH_SIZE / 2,
-        s * GLYPH_SIZE + GLYPH_SIZE / 2
-      );
+      for (let i = 0; i < 26; i++) {
+        glyphAtlas.text(
+          String.fromCharCode(97 + i),
+          i * GLYPH_SIZE + GLYPH_SIZE / 2,
+          row * GLYPH_SIZE + GLYPH_SIZE / 2
+        );
+      }
     }
   }
 }
 
+function neutralInk(brightness, blend) {
+  const value = lerp(20 + brightness * 0.82, 214 - brightness * 0.65, blend);
+  return [value, value * 0.97, value * 0.90];
+}
+
 function drawGlyph(ctx, letter, x, y, depth) {
 
-  const shade = constrain(
-    round(
-      (depth + 1) * 0.5 * (SHADES - 1)
-    ),
-    0,
-    SHADES - 1
-  );
+  const palette = placePalette[letter.place];
+  const opacity = palette?.opacity ?? 1;
+  if (opacity <= 0) return;
 
+  if (scannedLetters.has(letter.place)) {
+    ctx.fillStyle = palette.ink;
+    ctx.globalAlpha = opacity * map(depth, -1, 1, 0.25, 1);
+    ctx.fillText(letter.char, x, y);
+  } else {
+    const shade = constrain(round((depth + 1) * 0.5 * (SHADES - 1)), 0, SHADES - 1);
+    if (themeBlend < 1) drawNeutralGlyph(ctx, letter, x, y, shade, opacity * (1 - themeBlend));
+    if (themeBlend > 0) drawNeutralGlyph(ctx, letter, x, y, shade + SHADES, opacity * themeBlend);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawNeutralGlyph(ctx, letter, x, y, shade, opacity) {
+  ctx.globalAlpha = opacity;
   ctx.drawImage(
-
     glyphAtlas.canvas,
 
     letter.glyphIndex * GLYPH_SIZE,
@@ -466,6 +497,8 @@ function drawGlyph(ctx, letter, x, y, depth) {
 // ---------- Generate Vessel ----------
 
 function createVessel() {
+  if (focusedPlace) startPlaceFocus(undefined, millis());
+  hoverCandidate = undefined;
 
   // Release previous graphic buffers
 
@@ -544,6 +577,7 @@ function createVessel() {
 
       const word =
         keywords[wordIndex % keywords.length];
+      const place = scanPlaceByWord[word];
 
       const wordLength =
         word.length * LETTER_GAP;
@@ -563,12 +597,15 @@ function createVessel() {
         height * 0.08,
         height * 0.92
       );
+      const fullWidth = textWidth(word);
 
       const group = {
 
         word,
+        place,
         homeX,
         homeY,
+        fullWidth,
 
         start,
         end,
@@ -579,8 +616,6 @@ function createVessel() {
 
       };
 
-      const fullWidth = textWidth(word);
-
       // Convert words into individual letters
 
       for (let i = 0; i < word.length; i++) {
@@ -588,15 +623,19 @@ function createVessel() {
         const angle =
           (offset + i * LETTER_GAP) / radius;
 
+        const halfWidth = textWidth(word[i]) / 2;
         const hx =
           homeX
           - fullWidth / 2
           + textWidth(word.substring(0, i))
-          + textWidth(word[i]) / 2;
+          + halfWidth;
 
         const letter = {
 
           char: word[i],
+          place,
+          group,
+          halfWidth,
 
           glyphIndex: word.charCodeAt(i) - 97,
 
@@ -644,6 +683,9 @@ function refreshVesselBuffers(angle) {
     const ctx = layer.buffer.drawingContext;
 
     layer.buffer.clear();
+    ctx.font = FONT_SIZE + "px Georgia";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
 
     // Update the target position of every letter
 
@@ -707,6 +749,131 @@ function refreshVesselBuffers(angle) {
   lastRenderTime = millis();
 }
 
+// ---------- Word Hover ----------
+
+function updateVesselTheme() {
+  const now = millis();
+  let place;
+  if (pointerOnVessel && scannedLetters.size === Object.keys(scanPlaces).length) {
+    // Visible words take priority when they overlap a hidden group.
+    const word = wordAtPointer(mouseX, mouseY, focusedPlace)
+      ?? (focusedPlace ? wordAtPointer(mouseX, mouseY) : undefined);
+    place = word?.place;
+  }
+  if (place !== hoverCandidate) {
+    hoverCandidate = place;
+    hoverCandidateAt = now;
+  }
+
+  // A short grace period keeps narrow gaps between letters from flashing.
+  const hoverDelay = hoverCandidate ? HOVER_ENTER_MS : HOVER_LEAVE_MS;
+  if (hoverCandidate !== focusedPlace && now - hoverCandidateAt >= hoverDelay) {
+    startPlaceFocus(hoverCandidate, now);
+  }
+
+  return animatePlaceFocus(now);
+}
+
+function startPlaceFocus(place, now) {
+  focusedPlace = place;
+  focusStartedAt = now;
+  document.documentElement.dataset.theme = placePalette[place]?.lightBackground ? "light" : "dark";
+  for (const palette of Object.values(placePalette)) {
+    palette.startFocus = palette.focus;
+  }
+}
+
+function animatePlaceFocus(now) {
+  if (focusStartedAt === undefined) return false;
+
+  const progress = transitionProgress(now, focusStartedAt);
+  let totalFocus = 0;
+  let lightFocus = 0;
+  for (const [place, palette] of Object.entries(placePalette)) {
+    palette.focus = lerp(palette.startFocus, place === focusedPlace ? 1 : 0, progress);
+    totalFocus += palette.focus;
+    if (palette.lightBackground) lightFocus += palette.focus;
+  }
+  for (const palette of Object.values(placePalette)) {
+    palette.opacity = constrain(1 - totalFocus + palette.focus, 0, 1);
+  }
+  updateVesselPaint(totalFocus, lightFocus);
+  if (progress === 1) focusStartedAt = undefined;
+  return true;
+}
+
+function transitionProgress(now, start) {
+  const progress = Math.min(1, (now - start) / THEME_TRANSITION_MS);
+  return progress * progress * (3 - 2 * progress);
+}
+
+function updateVesselPaint(totalFocus, lightFocus) {
+  const page = document.documentElement.style;
+  const [charcoal, grayWhite] = pageColors.background;
+  const darkFocus = totalFocus - lightFocus;
+  pageBackground = rgbHex(charcoal.map((dark, i) =>
+    Math.round(dark * darkFocus + grayWhite[i] * lightFocus)
+  ));
+  page.setProperty("--page-background", pageBackground);
+
+  const blend = constrain(lightFocus, 0, 1);
+  if (blend === themeBlend) return;
+
+  themeBlend = blend;
+  pageInk = rgbHex(mixRgb(...pageColors.ink, blend));
+  page.setProperty("--page-ink", pageInk);
+  page.setProperty("--page-border", rgbHex(mixRgb(...pageColors.border, blend)));
+
+  for (const palette of Object.values(placePalette)) {
+    palette.rgb = mixRgb(palette.darkInk, palette.lightInk, blend);
+    palette.ink = rgbHex(palette.rgb);
+  }
+}
+
+function wordAtPointer(x, y, place) {
+  if (showCamera && video && x >= 20 && x <= 180 && y >= 20 && y <= 140) return;
+
+  // Scattered and moving words are drawn above the cached rings.
+  if (!completed) {
+    for (let i = wordGroups.length - 1; i >= 0; i--) {
+      const group = wordGroups[i];
+      if (place && group.place !== place) continue;
+      if (progress <= group.start) {
+        if (overLetter(x, y, group.homeX, group.homeY, group.fullWidth / 2)) return group;
+      } else if (progress < group.end) {
+        const amount = wordFormation(group);
+        for (const letter of group.letters) {
+          const lx = lerp(letter.hx, letter.tx, amount);
+          const ly = lerp(letter.hy, letter.ty, amount);
+          if (overLetter(x, y, lx, ly, letter.halfWidth)) return group;
+        }
+      }
+    }
+  }
+
+  for (let i = vesselLayers.length - 1; i >= 0; i--) {
+    const layer = vesselLayers[i];
+    if (progress < layer.end || x < layer.x || x > layer.x + layer.buffer.width
+        || y < layer.y || y > layer.y + layer.buffer.height) continue;
+
+    // Check the side drawn on top first.
+    for (const front of [true, false]) {
+      for (let j = layer.letters.length - 1; j >= 0; j--) {
+        const letter = layer.letters[j];
+        if (place && letter.place !== place) continue;
+        if ((letter.depth >= 0) === front && overLetter(x, y, letter.tx, letter.ty, letter.halfWidth)) {
+          return letter.group;
+        }
+      }
+    }
+  }
+}
+
+function overLetter(x, y, centerX, centerY, halfWidth) {
+  return Math.abs(x - centerX) <= halfWidth + 3
+    && Math.abs(y - centerY) <= FONT_SIZE / 2 + 2;
+}
+
 // ---------- Draw Vessel ----------
 
 function drawVessel() {
@@ -734,6 +901,8 @@ function drawVessel() {
 
   for (let group of wordGroups) {
 
+    if (placePalette[group.place]?.opacity === 0) continue;
+
     if (progress <= group.start) {
 
       drawWord(group);
@@ -752,12 +921,7 @@ function drawWord(group) {
 
   noStroke();
 
-  fill(
-    210,
-    205,
-    190,
-    group.alpha
-  );
+  fillWordInk(group.place, 210, group.alpha, 255);
 
   text(
     group.word,
@@ -768,19 +932,13 @@ function drawWord(group) {
 
 // ---------- Moving Letters ----------
 
+function wordFormation(group) {
+  const amount = map(progress, group.start, group.end, 0, 1, true);
+  return amount * amount * (3 - 2 * amount);
+}
+
 function drawMovingLetters(group) {
-
-  let amount = map(
-    progress,
-    group.start,
-    group.end,
-    0, 1,
-    true
-  );
-
-  // Smooth formation and disassembly
-
-  amount = amount * amount * (3 - 2 * amount);
+  const amount = wordFormation(group);
 
   for (let letter of group.letters) {
 
@@ -808,20 +966,26 @@ function drawMovingLetters(group) {
       amount
     );
 
-    fill(
-      b,
-      b * 0.97,
-      b * 0.90,
-      alpha
-    );
+    const colorAlpha = lerp(255, map(letter.depth, -1, 1, 64, 255), amount);
+    fillWordInk(group.place, b, alpha, colorAlpha);
 
     text(letter.char, x, y);
   }
 }
 
+function fillWordInk(place, brightness, neutralAlpha, colorAlpha) {
+  const palette = placePalette[place];
+  const opacity = palette?.opacity ?? 1;
+  if (scannedLetters.has(place)) {
+    fill(...palette.rgb, colorAlpha * opacity);
+  } else {
+    fill(...neutralInk(brightness, themeBlend), neutralAlpha * opacity);
+  }
+}
+
 // ---------- Rotation ----------
 
-function updateRotation() {
+function updateRotation(recolorVessel) {
 
   // Smooth acceleration and deceleration
 
@@ -842,7 +1006,7 @@ function updateRotation() {
 
   rotationAngle += rotationSpeed * dt;
 
-  // Update only when angle changes
+  // Redraw for rotation or a new theme shade.
 
   const angleChanged =
     abs(rotationAngle - renderedAngle) > 0.004;
@@ -851,8 +1015,8 @@ function updateRotation() {
     millis() - lastRenderTime >= 1000 / ROTATION_FPS;
 
   if (
-    angleChanged &&
-    (enoughTime || rotationSpeed === 0)
+    recolorVessel ||
+    (angleChanged && (enoughTime || rotationSpeed === 0))
   ) {
 
     refreshVesselBuffers(rotationAngle);
@@ -934,7 +1098,7 @@ function drawUI() {
 
   noStroke();
 
-  fill(210, 205, 190);
+  fill(pageInk);
   textSize(16);
 
   text(
@@ -944,7 +1108,7 @@ function drawUI() {
   );
 
   textSize(12);
-  fill(190);
+  fill(lerp(184, 61, themeBlend));
 
   let state;
 
@@ -984,7 +1148,7 @@ function drawUI() {
     height - 75
   );
 
-  fill(210);
+  fill(lerp(204, 57, themeBlend));
 
   text(
     `Formation: ${round(progress * 100)}%`,
@@ -1005,7 +1169,7 @@ function drawUI() {
       ? hands.length
       : 0;
 
-  fill(140);
+  fill(lerp(158, 91, themeBlend));
 
   text(
     `Hands: ${trackingCount} | Right: ${rightText} | Left: ${leftText}`,

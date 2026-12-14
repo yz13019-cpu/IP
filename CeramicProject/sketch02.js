@@ -161,6 +161,10 @@ async function startCamera() {
     handPose.detectStart(video, gotHands);
     cameraStarted = true;
     startButton.hide();
+    if (!testPhotoButton.disabled && scannedLetters.size < Object.keys(scanPlaces).length) {
+      takePhotoButton.disabled = false;
+      scanStatus.textContent = "Aim your iPhone at one letter, then click Capture & Recognize.";
+    }
   } catch (error) {
     if (stream) {
       for (const track of stream.getTracks()) track.stop();
@@ -169,11 +173,13 @@ async function startCamera() {
     video = undefined;
     startButton.html("Start Gesture Camera");
     startButton.removeAttribute("disabled");
+    startButton.show();
     gestureStatus.textContent = "Could not open the computer camera. Check browser camera access.";
   }
 }
 
 function gotHands(results) {
+  if (!cameraStarted) return;
   hands = results;
   lastDetection = millis();
 }

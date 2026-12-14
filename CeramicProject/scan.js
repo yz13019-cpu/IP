@@ -1,6 +1,7 @@
 let scanPlaces;
 let takePhotoButton, testPhotoButton, scanStatus, scanProgress;
 let cameraListRequest;
+const PHONE_PREVIEW_MS = 1000;
 const scanPlaceByWord = {};
 const placePalette = {};
 const scannedLetters = new Set();
@@ -23,6 +24,7 @@ function setupScanner() {
   scanStatus = document.querySelector("#scan-status");
   scanProgress = document.querySelector("#scan-progress");
   const photoFile = document.querySelector("#photo-file");
+
 
   takePhotoButton.addEventListener("click", () => scanPhoto());
   testPhotoButton.addEventListener("click", () => photoFile.click());
@@ -49,7 +51,8 @@ async function openProjectCamera(useCamo) {
     camera = findProjectCamera(devices, useCamo);
   }
 
-  if (!camera) throw new Error(useCamo ? "Camo camera not found." : "Computer camera not found.");
+
+  if (!camera) throw new Error(useCamo ? missingCamera(devices) : "Computer camera not found.");
 
   return cameras.getUserMedia({
     video: {
@@ -60,11 +63,26 @@ async function openProjectCamera(useCamo) {
   });
 }
 
+function missingCamera(devices) {
+  const names = devices.filter(d => d.kind === "videoinput" && d.label).map(d => d.label);
+  return "Camo not visible to browser. Cameras: " + (names.join(", ") || "none") + ". Check Camo Studio output, then try again.";
+}
+
+function cameraError(e) {
+  const hint = {
+    NotAllowedError: "Allow camera access for this site.",
+    NotReadableError: "Camera busy or unavailable. Close other camera tabs and retry.",
+    OverconstrainedError: "Camera settings unavailable. Try capturing again.",
+    NotFoundError: "Camera disconnected. Reconnect and try again."
+  }[e.name];
+  return hint ? hint + " (" + e.name + ")" : e.name + ": " + e.message;
+}
+
 function findProjectCamera(devices, useCamo) {
   const cameras = devices.filter(device => device.kind === "videoinput" && device.label
-    && device.deviceId && /camo/i.test(device.label) === useCamo);
-  if (useCamo) return cameras[0];
-  return cameras.find(device => /integrated|built.in|internal|facetime/i.test(device.label)) || cameras[0];
+    && device.deviceId && /camo|reincubate|iphone/i.test(device.label) === useCamo);
+  if (useCamo) return cameras.find(d => /camo/i.test(d.label)) || cameras[0];
+  return cameras.find(device => /integrated|built.in|internal|facetime|HP FHD/i.test(device.label)) || cameras[0];
 }
 
 async function revealCameraDevices(cameras) {
@@ -77,17 +95,67 @@ async function revealCameraDevices(cameras) {
 }
 
 async function capturePhoneFrame() {
+  if (!cameraStarted) throw new Error("Start Gesture Camera first.");
+  // Keep tracking if the browser cannot see a phone camera.
+  let devices;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    devices = await navigator.mediaDevices.enumerateDevices();
+    if (findProjectCamera(devices, true)) break;
+    if (attempt === 4) throw new Error(missingCamera(devices));
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  handPose.detectStop();
+  cameraStarted = false;
+  hands = [];
+  const previous = video;
+  video = undefined;
+  try {
+    for (const track of previous.elt.srcObject.getTracks()) track.stop();
+    previous.elt.srcObject = null;
+    previous.remove();
+    return await readPhoneFrame();
+  } finally {
+    await startCamera();
+  }
+}
+
+async function readPhoneFrame() {
   const stream = await openProjectCamera(true);
   const phoneVideo = document.createElement("video");
+  let frameRequest;
   try {
     phoneVideo.muted = true;
     phoneVideo.playsInline = true;
     phoneVideo.srcObject = stream;
-    await phoneVideo.play();
+    phoneVideo.style.cssText = "position:fixed;top:20px;left:20px;width:160px;height:120px;object-fit:contain;background:black;z-index:1";
+    const showPhonePreview = showCamera;
+    if (showPhonePreview) document.body.appendChild(phoneVideo);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("No video frame after 10s. Check Camo Studio output.")), 10000);
+      const ready = () => {
+        if (phoneVideo.readyState >= 2 && phoneVideo.videoWidth && phoneVideo.videoHeight) {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      phoneVideo.play().then(() => {
+        if (phoneVideo.requestVideoFrameCallback) frameRequest = phoneVideo.requestVideoFrameCallback(ready);
+        else { phoneVideo.onloadeddata = ready; ready(); }
+      }).catch(e => { clearTimeout(timer); reject(e); });
+    });
+    if (showPhonePreview) {
+      scanStatus.textContent = "iPhone live preview. Hold the letter steady…";
+      await new Promise(resolve => setTimeout(resolve, PHONE_PREVIEW_MS));
+    }
+    const [track] = stream.getVideoTracks();
+    if (track?.readyState === "ended") throw new Error("iPhone video disconnected. Reconnect Camo and try again.");
     return copyScanFrame(phoneVideo, phoneVideo.videoWidth, phoneVideo.videoHeight);
   } finally {
+    if (frameRequest !== undefined) phoneVideo.cancelVideoFrameCallback(frameRequest);
+    phoneVideo.onloadeddata = null;
     for (const track of stream.getTracks()) track.stop();
     phoneVideo.srcObject = null;
+    phoneVideo.remove();
   }
 }
 
@@ -150,11 +218,11 @@ async function scanPhoto(file) {
     } else if (file) {
       scanStatus.textContent = "Could not read the photo. Choose a JPG, PNG, or WebP.";
     } else {
-      scanStatus.textContent = "Could not capture from the iPhone. Check the live preview in Camo Studio.";
+      scanStatus.textContent = cameraError(error);
     }
   } finally {
     const finished = scannedLetters.size === total;
-    takePhotoButton.disabled = finished;
+    takePhotoButton.disabled = finished || !cameraStarted;
     testPhotoButton.disabled = finished;
   }
 }

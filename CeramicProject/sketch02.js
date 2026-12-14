@@ -13,6 +13,14 @@ let renderedAngle = 0;
 let rotationSpeed = 0;
 let targetRotationSpeed = 0;
 
+// ---------- Wheel Audio ----------
+// Left: formation/disassembly. Right: rotation.
+const wheelTracks = {
+  left:  { file: "wheel_throwing02.mp3", volume: 0.60, start: 1.0 },
+  right: { file: "wheel_throwing01.mp3", volume: 0.30, start: 0.0 }
+};
+let wheelAudioContext;
+
 let rightRatio = null;
 let leftRatio = null;
 
@@ -120,12 +128,19 @@ function setup() {
   startButton = createButton("Start Gesture Camera");
   startButton.position(20, 20);
   startButton.mousePressed(startCamera);
+
+  // Do not leave the wheel sound running if the browser tab is hidden.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopAllWheelSounds();
+  });
 }
 
 // ---------- Camera ----------
 
 async function startCamera() {
 
+  // Resume audio from the button click, before awaiting camera access.
+  unlockWheelSound();
   if (cameraStarted) return;
 
   startButton.html("Opening Gesture Camera…");
@@ -167,6 +182,7 @@ function gotHands(results) {
 
 function draw() {
 
+  const previousProgress = progress;
   updateInteraction();
 
   progress = lerp(
@@ -197,6 +213,9 @@ function draw() {
   } else if (recolorVessel) {
     refreshVesselBuffers(renderedAngle);
   }
+
+  // Follow actual formation and rotation, not just hand presence.
+  updateWheelSound(abs(progress - previousProgress));
 
   background(pageBackground);
 
@@ -308,16 +327,16 @@ function updateInteraction() {
   rightRatio = getPinch(rightHand);
   leftRatio = getPinch(leftHand);
 
-  // ---------- Right Hand ----------
+  // ---------- Left Hand ----------
   // Formation and disassembly
 
-  if (rightRatio !== null) {
+  if (leftRatio !== null) {
 
     // Release completed vessel
 
     if (
       completed &&
-      rightRatio > RELEASE_THRESHOLD
+      leftRatio > RELEASE_THRESHOLD
     ) {
       releaseVessel();
     }
@@ -327,7 +346,7 @@ function updateInteraction() {
     if (!completed) {
 
       const value = map(
-        rightRatio,
+        leftRatio,
         PINCH_MIN,
         PINCH_MAX,
         1, 0,
@@ -357,13 +376,13 @@ function updateInteraction() {
     targetProgress = progress;
   }
 
-  // ---------- Left Hand ----------
+  // ---------- Right Hand ----------
   // Rotation
 
-  if (completed && leftRatio !== null) {
+  if (completed && rightRatio !== null) {
 
     targetRotationSpeed = map(
-      leftRatio,
+      rightRatio,
       PINCH_MIN,
       PINCH_MAX,
       MAX_ROTATION_SPEED,
@@ -391,10 +410,11 @@ function releaseVessel() {
 
   rotationAngle = renderedAngle;
 
-  // Stop rotation during disassembly
+  // Stop rotation and audio during disassembly.
 
   rotationSpeed = 0;
   targetRotationSpeed = 0;
+  stopWheelTrack(wheelTracks.right);
 }
 
 // ---------- Vessel Profile ----------
@@ -1024,6 +1044,110 @@ function updateRotation(recolorVessel) {
   }
 }
 
+// ---------- Wheel Sound (native Web Audio API) ----------
+
+function unlockWheelSound() {
+  try {
+    if (!wheelAudioContext) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      wheelAudioContext = new AudioContextClass();
+    }
+
+    // Resume on the camera button click or the mouse-mode key press.
+    wheelAudioContext.resume().catch(error => {
+      console.warn("Could not enable wheel audio:", error);
+    });
+
+    for (const track of Object.values(wheelTracks)) {
+      if (track.buffer || track.loading) continue;
+      track.loading = fetch(track.file)
+        .then(response => {
+          if (!response.ok) throw new Error(`${track.file}: ${response.status}`);
+          return response.arrayBuffer();
+        })
+        .then(data => wheelAudioContext.decodeAudioData(data))
+        .then(buffer => { track.buffer = buffer; })
+        .catch(error => console.warn("Could not load wheel audio:", error))
+        .finally(() => { track.loading = null; });
+    }
+  } catch (error) {
+    console.warn("Wheel audio unavailable:", error);
+  }
+}
+
+function updateWheelSound(formationDelta) {
+  if (document.hidden) {
+    stopAllWheelSounds();
+    return;
+  }
+
+  // Left hand: play 02 only while the vessel forms or disassembles.
+  const leftMoving = (mouseMode || leftRatio !== null) && formationDelta > 0.0005;
+  const formationLevel = leftMoving
+    ? constrain(formationDelta * 30, 0.18, 1)
+    : 0;
+  updateWheelTrack(wheelTracks.left, formationLevel);
+
+  // Right hand: play 01 only while the completed vessel rotates.
+  const rotationLevel = completed && rotationSpeed > 0
+    ? constrain(rotationSpeed / MAX_ROTATION_SPEED, 0, 1)
+    : 0;
+  updateWheelTrack(wheelTracks.right, rotationLevel);
+}
+
+function updateWheelTrack(track, level) {
+  if (level <= 0) {
+    stopWheelTrack(track);
+    return;
+  }
+  if (!wheelAudioContext || !track.buffer ||
+      wheelAudioContext.state !== "running") return;
+
+  const now = wheelAudioContext.currentTime;
+  if (!track.source) {
+    const source = wheelAudioContext.createBufferSource();
+    const gain = wheelAudioContext.createGain();
+    source.buffer = track.buffer;
+    source.loop = true;
+    source.loopStart = Math.min(track.start, track.buffer.duration / 2);
+    gain.gain.value = 0;
+    source.connect(gain);
+    gain.connect(wheelAudioContext.destination);
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
+    };
+    track.source = source;
+    track.gain = gain;
+    source.start(now, source.loopStart);
+  }
+  // Change loudness, preserving the original pitch of each recording.
+  track.gain.gain.setTargetAtTime(level * track.volume, now, 0.045);
+}
+
+function stopWheelTrack(track) {
+  if (!track.source) return;
+  const now = wheelAudioContext.currentTime;
+  const { source, gain } = track;
+  track.source = null;
+  track.gain = null;
+  // A short fade avoids an audible click when the gesture stops.
+  const volume = gain.gain;
+  if (typeof volume.cancelAndHoldAtTime === "function") {
+    volume.cancelAndHoldAtTime(now);
+  } else {
+    const current = volume.value;
+    volume.cancelScheduledValues(now);
+    volume.setValueAtTime(current, now);
+  }
+  volume.linearRampToValueAtTime(0, now + 0.03);
+  source.stop(now + 0.03);
+}
+
+function stopAllWheelSounds() {
+  for (const track of Object.values(wheelTracks)) stopWheelTrack(track);
+}
+
 // ---------- Camera Preview ----------
 
 function drawCamera() {
@@ -1137,13 +1261,13 @@ function drawUI() {
   );
 
   text(
-    "Right hand: Form / Release",
+    "Left hand: Form / Release",
     width / 2,
     height - 90
   );
 
   text(
-    "Left hand: Rotate",
+    "Right hand: Rotate + Sound",
     width / 2,
     height - 75
   );
@@ -1198,6 +1322,7 @@ function keyPressed() {
 
     case "m":
       mouseMode = !mouseMode;
+      if (mouseMode) unlockWheelSound();
       break;
 
     case "v":
@@ -1232,6 +1357,7 @@ function resetVessel() {
 
   rotationSpeed = 0;
   targetRotationSpeed = 0;
+  stopAllWheelSounds();
 
   createVessel();
 }
